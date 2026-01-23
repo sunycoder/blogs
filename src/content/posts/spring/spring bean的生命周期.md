@@ -2,9 +2,9 @@
 title: spring bean的生命周期
 published: 2026-01-23
 description: ''
-image: ''
-tags: []
-category: ''
+image: './prize.png'
+tags: [spring]
+category: 'java'
 draft: false 
 lang: ''
 ---
