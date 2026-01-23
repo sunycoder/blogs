@@ -26,8 +26,7 @@ import { pluginCustomCopyButton } from "./src/plugins/expressive-code/custom-cop
 
 // https://astro.build/config
 export default defineConfig({
-	site: 'https://sunycoder.github.io',  // 例如: 'https://sunyongfeng.github.io '
-	base: '/blogs',  // 必须与您创建的项目名一致
+	site: 'https://blog.sunycode.cn',  // 例如: 'https://sunyongfeng.github.io '
 	trailingSlash: "always",
 	integrations: [
 		tailwind({
