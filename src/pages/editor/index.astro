@@ -1,0 +1,10 @@
+---
+import AdminLayout from "@layouts/AdminLayout.astro";
+import Dashboard from "@components/admin/Dashboard.svelte";
+
+const title = "博客管理后台";
+---
+
+<AdminLayout title={title}>
+    <Dashboard client:only="svelte" />
+</AdminLayout>

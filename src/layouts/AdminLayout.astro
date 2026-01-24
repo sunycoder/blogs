@@ -1,0 +1,49 @@
+---
+import "@fontsource/roboto/400.css";
+import "@fontsource/roboto/500.css";
+import "@fontsource/roboto/700.css";
+import "../styles/main.css"; // 保留基础 Tailwind 和 CSS 变量
+
+interface Props {
+  title: string;
+}
+
+const { title } = Astro.props;
+---
+
+<!DOCTYPE html>
+<html lang="zh-CN" class="h-full bg-gray-50 dark:bg-gray-900 transition-colors">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>{title}</title>
+    <!-- 引入 Vditor 样式 -->
+    <link rel="stylesheet" href="https://unpkg.com/vditor/dist/index.css" />
+  </head>
+  <body class="h-full overflow-hidden text-gray-900 dark:text-gray-100 font-sans">
+    <slot />
+  </body>
+</html>
+
+<style is:global>
+  /* 强制覆盖一些可能影响布局的全局样式 */
+  :root {
+    --page-width: 100% !important;
+  }
+  
+  /* 自定义滚动条 */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply bg-gray-300 dark:bg-gray-700 rounded-full;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-gray-400 dark:bg-gray-600;
+  }
+</style>
