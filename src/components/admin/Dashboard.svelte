@@ -8,11 +8,13 @@
   interface FileItem {
     name: string;
     handle?: FileSystemFileHandle; // Local mode
-    path?: string;                 // GitHub mode
+    path?: string;                 // GitHub mode (full path)
     sha?: string;                  // GitHub mode
     title: string;
     date: string;
     draft: boolean;
+    parentHandle?: FileSystemDirectoryHandle; // Local mode parent folder
+    folder: string; // Relative folder path (e.g. "spring", "java/concurrency")
   }
 
   type Mode = 'local' | 'github';
@@ -46,15 +48,16 @@
   let isLoading = false;
   let statusMessage = '';
   let isReady = false;
+  let groupBy: 'year' | 'folder' = 'folder'; // Grouping mode
 
   // --- Derived ---
-  interface YearGroup {
-      year: string;
+  interface SidebarGroup {
+      name: string; // Year or Folder path
       files: FileItem[];
       isOpen: boolean;
   }
 
-  let yearGroups: YearGroup[] = [];
+  let sidebarGroups: SidebarGroup[] = [];
 
   $: {
       // Update isReady derived from state
@@ -63,7 +66,7 @@
       } else {
           isReady = !!(githubConfig.token && (files.length > 0 || isLoading));
       }
-
+      
       const sorted = files
         .filter(f => f.title.toLowerCase().includes(searchQuery.toLowerCase()) || f.name.toLowerCase().includes(searchQuery.toLowerCase()))
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
@@ -71,25 +74,34 @@
       const groups: Record<string, FileItem[]> = {};
       
       sorted.forEach(file => {
-          const year = file.date ? new Date(file.date).getFullYear().toString() : 'Unknown';
-          if (!groups[year]) groups[year] = [];
-          groups[year].push(file);
+          let key = '';
+          if (groupBy === 'year') {
+              key = file.date ? new Date(file.date).getFullYear().toString() : 'Unknown';
+          } else {
+              key = file.folder || '(root)';
+          }
+          
+          if (!groups[key]) groups[key] = [];
+          groups[key].push(file);
       });
       
       // Preserve open state when data updates
-      const oldState = yearGroups.reduce((acc, g) => ({...acc, [g.year]: g.isOpen}), {} as Record<string, boolean>);
+      const oldState = sidebarGroups.reduce((acc, g) => ({...acc, [g.name]: g.isOpen}), {} as Record<string, boolean>);
 
-      yearGroups = Object.keys(groups)
-          .sort((a, b) => b.localeCompare(a))
-          .map(year => ({
-              year,
-              files: groups[year],
-              isOpen: oldState[year] !== undefined ? oldState[year] : true // Default open
+      sidebarGroups = Object.keys(groups)
+          .sort((a, b) => {
+              if (groupBy === 'year') return b.localeCompare(a); // Newest year first
+              return a.localeCompare(b); // Alphabetical folder
+          })
+          .map(name => ({
+              name,
+              files: groups[name],
+              isOpen: oldState[name] !== undefined ? oldState[name] : true // Default open
           }));
   }
 
-  function toggleYear(year: string) {
-      yearGroups = yearGroups.map(g => g.year === year ? {...g, isOpen: !g.isOpen} : g);
+  function toggleGroup(name: string) {
+      sidebarGroups = sidebarGroups.map(g => g.name === name ? {...g, isOpen: !g.isOpen} : g);
   }
 
   // --- Lifecycle ---
@@ -146,6 +158,10 @@
         startIn: 'documents'
       });
       await loadFiles();
+      if (files.length > 0) {
+          statusMessage = `加载成功，共 ${files.length} 篇文章`;
+          setTimeout(() => statusMessage = '', 3000);
+      }
     } catch (err) {
       console.error('Failed to open directory:', err);
       if (err.name === 'AbortError') {
@@ -177,60 +193,84 @@
     try {
       if (mode === 'local') {
           if (!dirHandle) return;
-          // @ts-ignore
-          for await (const entry of dirHandle.values()) {
-            if (entry.kind === 'file' && entry.name.endsWith('.md')) {
-              const fileHandle = entry as FileSystemFileHandle;
-              const file = await fileHandle.getFile();
-              const text = await file.text();
-              const meta = parseFrontmatter(text);
-              
-              files.push({
-                name: entry.name,
-                handle: fileHandle,
-                title: meta.title || entry.name.replace('.md', ''),
-                date: meta.published || '',
-                draft: meta.draft === 'true' || meta.draft === true
-              });
-            }
-          }
-      } else {
-          // GitHub Mode
-          if (!githubConfig.token) return;
-          const url = `https://api.github.com/repos/${githubConfig.owner}/${githubConfig.repo}/contents/${githubConfig.path}`;
-          const res = await fetch(url, {
-              headers: {
-                  'Authorization': `Bearer ${githubConfig.token}`,
-                  'Accept': 'application/vnd.github.v3+json'
+          async function readDir(handle: FileSystemDirectoryHandle, relativePath = '') {
+              // @ts-ignore
+              for await (const entry of handle.values()) {
+                  if (entry.kind === 'file' && entry.name.endsWith('.md')) {
+                      const fileHandle = entry as FileSystemFileHandle;
+                      const file = await fileHandle.getFile();
+                      const text = await file.text();
+                      const meta = parseFrontmatter(text);
+                      
+                      files.push({
+                          name: entry.name,
+                          handle: fileHandle,
+                          parentHandle: handle, // Store parent handle for image upload
+                          title: meta.title || entry.name.replace('.md', ''),
+                          date: meta.published || '',
+                          draft: meta.draft === 'true' || meta.draft === true,
+                          folder: relativePath // Store relative path
+                      });
+                  } else if (entry.kind === 'directory') {
+                      await readDir(entry as FileSystemDirectoryHandle, relativePath ? `${relativePath}/${entry.name}` : entry.name);
+                  }
               }
+          }
+          await readDir(dirHandle);
+          
+      } else {
+          // GitHub Mode - Use Tree API for recursion
+          if (!githubConfig.token) return;
+          
+          // 1. Get default branch (usually main or master)
+          const repoRes = await fetch(`https://api.github.com/repos/${githubConfig.owner}/${githubConfig.repo}`, {
+              headers: { 'Authorization': `Bearer ${githubConfig.token}` }
           });
+          const repoData = await repoRes.json();
+          const defaultBranch = repoData.default_branch;
+
+          // 2. Get Tree recursively
+          const treeUrl = `https://api.github.com/repos/${githubConfig.owner}/${githubConfig.repo}/git/trees/${defaultBranch}?recursive=1`;
+          const treeRes = await fetch(treeUrl, {
+              headers: { 'Authorization': `Bearer ${githubConfig.token}` }
+          });
+          const treeData = await treeRes.json();
           
-          if (!res.ok) throw new Error(await res.text());
-          const data = await res.json();
-          
-          // Parallel fetch content is too slow, we fetch content on demand
-          // But we need metadata for the list... tricky.
-          // For now, let's just show filenames or fetch in parallel (with limit)
-          // To make it fast, we can't fetch all contents. 
-          // Optimization: Assume filename contains date or just show filename?
-          // Let's fetch fetch content for all to parse frontmatter (GitHub API rate limit might be an issue for large blogs)
-          // BETTER: Just list files for now, and parse frontmatter when selected? 
-          // NO, we need titles. Let's fetch content.
-          
-          const mdFiles = data.filter((f: any) => f.name.endsWith('.md'));
-          
-          // Fetch contents in parallel
-          const filePromises = mdFiles.map(async (f: any) => {
-              const contentRes = await fetch(f.download_url);
-              const text = await contentRes.text();
-              const meta = parseFrontmatter(text);
+          if (treeData.truncated) {
+              console.warn('GitHub Tree API truncated (repository too large)');
+          }
+
+          // 3. Filter markdown files in the target path
+          const targetPath = githubConfig.path.replace(/^\/|\/$/g, ''); // Trim slashes
+          const mdFiles = treeData.tree.filter((item: any) => 
+              item.path.startsWith(targetPath) && item.path.endsWith('.md') && item.type === 'blob'
+          );
+
+          // 4. Fetch content for metadata (Parallel with limit)
+          // To avoid rate limiting, we might want to batch this. For now, Promise.all.
+          const filePromises = mdFiles.map(async (item: any) => {
+              // We use the 'contents' API to get content because 'git/blobs' returns base64 which we need to decode,
+              // but contents API is easier. However, contents API has rate limits.
+              // Better: use raw.githubusercontent.com or Blob API. 
+              // Blob API: GET /repos/:owner/:repo/git/blobs/:file_sha
+              const blobRes = await fetch(item.url, {
+                   headers: { 'Authorization': `Bearer ${githubConfig.token}` }
+              });
+              const blobData = await blobRes.json();
+              const content = decodeURIComponent(escape(window.atob(blobData.content)));
+              const meta = parseFrontmatter(content);
+              
+              const relative = item.path.slice(targetPath.length).replace(/^\//, '');
+              const folder = relative.includes('/') ? relative.substring(0, relative.lastIndexOf('/')) : '';
+
               return {
-                  name: f.name,
-                  path: f.path,
-                  sha: f.sha,
-                  title: meta.title || f.name.replace('.md', ''),
+                  name: item.path.split('/').pop(),
+                  path: item.path,
+                  sha: item.sha,
+                  title: meta.title || item.path.split('/').pop().replace('.md', ''),
                   date: meta.published || '',
-                  draft: meta.draft === 'true' || meta.draft === true
+                  draft: meta.draft === 'true' || meta.draft === true,
+                  folder
               };
           });
           
@@ -301,6 +341,112 @@
     }
   }
 
+  async function uploadImage(file: File): Promise<string | null> {
+      if (!activeFile) return null;
+      
+      const fileName = file.name;
+      // Simple collision avoidance or just overwrite? Let's keep it simple for now.
+      
+      try {
+          if (mode === 'local') {
+              // Use parent handle if available (for nested structure), otherwise dirHandle
+              const targetHandle = activeFile.parentHandle || dirHandle;
+              if (!targetHandle) throw new Error("No directory handle found");
+              
+              const hasPermission = await verifyPermission(targetHandle, true);
+              if (!hasPermission) throw new Error("Permission denied");
+              
+              const fileHandle = await targetHandle.getFileHandle(fileName, { create: true });
+              const writable = await fileHandle.createWritable();
+              await writable.write(file);
+              await writable.close();
+              
+              return `./${fileName}`;
+              
+          } else {
+              // GitHub Mode
+              // activeFile.path is full path e.g. "src/content/posts/spring/post.md"
+              // We want "src/content/posts/spring/image.png"
+              const dirPath = activeFile.path ? activeFile.path.substring(0, activeFile.path.lastIndexOf('/')) : githubConfig.path;
+              const targetPath = `${dirPath}/${fileName}`;
+              
+              const reader = new FileReader();
+              return new Promise((resolve, reject) => {
+                  reader.onload = async () => {
+                      try {
+                          const base64Content = (reader.result as string).split(',')[1];
+                          const url = `https://api.github.com/repos/${githubConfig.owner}/${githubConfig.repo}/contents/${targetPath}`;
+                          
+                          // Check if exists to get SHA for update (optional, create will fail if exists without SHA but we can force update if we fetch sha first? 
+                          // Or just try create. If 422, it might exist.
+                          // Let's try to get SHA first to allow overwrite
+                          let sha = undefined;
+                          try {
+                              const checkRes = await fetch(url, { headers: { 'Authorization': `Bearer ${githubConfig.token}` } });
+                              if (checkRes.ok) {
+                                  const checkData = await checkRes.json();
+                                  sha = checkData.sha;
+                              }
+                          } catch (e) {}
+
+                          const res = await fetch(url, {
+                              method: 'PUT',
+                              headers: {
+                                  'Authorization': `Bearer ${githubConfig.token}`,
+                                  'Accept': 'application/vnd.github.v3+json',
+                                  'Content-Type': 'application/json'
+                              },
+                              body: JSON.stringify({
+                                  message: `Upload ${fileName} via Blog Admin`,
+                                  content: base64Content,
+                                  sha
+                              })
+                          });
+                          
+                          if (!res.ok) throw new Error(await res.text());
+                          resolve(`./${fileName}`);
+                      } catch (e) {
+                          reject(e);
+                      }
+                  };
+                  reader.readAsDataURL(file);
+              });
+          }
+      } catch (err) {
+          console.error("Upload failed", err);
+          alert("Upload failed: " + err.message);
+          return null;
+      }
+  }
+
+  function handleCoverUpload(event: Event) {
+      const input = event.target as HTMLInputElement;
+      if (input.files && input.files[0]) {
+          const file = input.files[0];
+          uploadImage(file).then(path => {
+              if (path) {
+                  // Update frontmatter image field
+                  // We need to parse current content, update field, and save back
+                  // But wait, we don't have a structured frontmatter object bound to UI.
+                  // We only have `activeFile` metadata and `vditor` content.
+                  // We need to insert it into the editor content.
+                  
+                  // Regex replace frontmatter image
+                  const content = vditor.getValue();
+                  const newContent = content.replace(/^image:\s*['"]?.*['"]?/m, `image: '${path}'`);
+                  
+                  // If image key doesn't exist, add it
+                  const finalContent = newContent === content 
+                      ? content.replace(/^---/, `---\nimage: '${path}'`) 
+                      : newContent;
+                      
+                  vditor.setValue(finalContent);
+                  saveCurrentFile(); // Auto save
+              }
+          });
+      }
+  }
+
   function initVditor(value: string) {
     vditor = new Vditor(editorElement, {
         height: '100%',
@@ -310,6 +456,27 @@
         cache: { enable: false },
         // Use domestic CDN for faster loading if needed, or default
         cdn: 'https://cdn.jsdelivr.net/npm/vditor@3.10.4', 
+        upload: {
+            accept: 'image/*',
+            handler: async (files) => {
+                statusMessage = '正在上传图片...';
+                try {
+                    for (const file of files) {
+                        const path = await uploadImage(file);
+                        if (path) {
+                            const name = file.name.replace(/\.[^/.]+$/, "");
+                            vditor.insertValue(`![${name}](${path})\n`);
+                        }
+                    }
+                } catch (e) {
+                    console.error('Upload handler error:', e);
+                    alert('图片插入失败');
+                } finally {
+                    statusMessage = '';
+                }
+                return null;
+            }
+        },
         toolbar: [
             'emoji', 'headings', 'bold', 'italic', 'strike', 'link', '|',
             'list', 'ordered-list', 'check', 'outdent', 'indent', '|',
@@ -625,13 +792,24 @@ draft: true
         <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex flex-col gap-3">
             <div class="flex justify-between items-center">
                 <h2 class="font-bold text-lg flex items-center gap-2">
-                    <button on:click={exitMode} class="hover:bg-gray-100 dark:hover:bg-gray-700 p-1 -ml-1 rounded flex items-center gap-1" title="切换模式 / 退出">
-                        <Icon icon="material-symbols:swap-horiz" class="text-xl text-gray-500" />
+                    <button on:click={exitMode} class="hover:bg-gray-100 dark:hover:bg-gray-700 px-2 py-1 -ml-1 rounded flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 transition-colors border border-transparent hover:border-gray-200 dark:hover:border-gray-600" title="切换模式 / 退出">
+                        <Icon icon="material-symbols:swap-horiz" class="text-lg" />
+                        切换模式
                     </button>
-                    <Icon icon={mode === 'local' ? "material-symbols:folder-open" : "mdi:github"} />
-                    {mode === 'local' ? '本地模式' : 'GitHub'}
+                    <span class="text-gray-300 dark:text-gray-600">|</span>
+                    <span class="flex items-center gap-1 text-sm">
+                        <Icon icon={mode === 'local' ? "material-symbols:folder-open" : "mdi:github"} class={mode === 'local' ? "text-amber-500" : "text-gray-700 dark:text-gray-300"} />
+                        {mode === 'local' ? '本地' : 'GitHub'}
+                    </span>
                 </h2>
                 <div class="flex gap-1">
+                    <button 
+                        on:click={() => groupBy = groupBy === 'year' ? 'folder' : 'year'} 
+                        class="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md text-gray-600 dark:text-gray-400" 
+                        title={groupBy === 'year' ? '按文件夹分组' : '按年份分组'}
+                    >
+                        <Icon icon={groupBy === 'year' ? "material-symbols:folder-open-outline" : "material-symbols:calendar-today-outline"} class="text-xl" />
+                    </button>
                     {#if mode === 'github'}
                         <button on:click={() => showSettings = true} class="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md text-gray-600 dark:text-gray-400" title="设置">
                             <Icon icon="material-symbols:settings-outline" class="text-xl" />
@@ -657,17 +835,22 @@ draft: true
         <div class="flex-1 overflow-y-auto">
             {#if isLoading}
                 <div class="p-4 text-center text-gray-400">加载中...</div>
-            {:else if yearGroups.length === 0}
+            {:else if sidebarGroups.length === 0}
                 <div class="p-4 text-center text-gray-400">无匹配文章</div>
             {:else}
                 <div class="divide-y divide-gray-100 dark:divide-gray-700/50">
-                    {#each yearGroups as group}
+                    {#each sidebarGroups as group}
                         <div class="flex flex-col">
                             <button 
-                                on:click={() => toggleYear(group.year)}
+                                on:click={() => toggleGroup(group.name)}
                                 class="flex items-center justify-between px-4 py-2 bg-gray-50 dark:bg-gray-800/50 text-xs font-bold text-gray-500 uppercase tracking-wider hover:bg-gray-100 dark:hover:bg-gray-700/50"
                             >
-                                <span>{group.year} ({group.files.length})</span>
+                                <span class="flex items-center gap-1.5">
+                                    {#if groupBy === 'folder'}
+                                        <Icon icon="material-symbols:folder-outline" class="text-sm" />
+                                    {/if}
+                                    {group.name} ({group.files.length})
+                                </span>
                                 <Icon icon={group.isOpen ? "material-symbols:keyboard-arrow-down" : "material-symbols:keyboard-arrow-right"} class="text-base" />
                             </button>
                             
@@ -719,6 +902,11 @@ draft: true
                         <span class="font-bold text-sm leading-tight">{activeFile.title}</span>
                         <span class="text-xs text-gray-500 font-mono">{activeFile.name}</span>
                     </div>
+                    <!-- Cover Image Upload -->
+                    <label class="ml-4 cursor-pointer text-gray-500 hover:text-blue-600 transition-colors" title="上传封面图">
+                        <Icon icon="material-symbols:image-outline" class="text-xl" />
+                        <input type="file" accept="image/*" class="hidden" on:change={handleCoverUpload} />
+                    </label>
                 {/if}
             </div>
 

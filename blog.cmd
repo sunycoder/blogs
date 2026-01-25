@@ -10,7 +10,7 @@ echo 1. 本地预览 (pnpm dev)
 echo 2. 创建新文章 (pnpm new-post)
 echo 3. 构建网站 (pnpm build)
 echo 4. 预览构建 (pnpm preview)
-echo 5. 部署到 GitHub (git push)
+echo 5. 部署到 GitHub (拉取+推送)
 echo 6. 一键创建文章
 echo 0. 退出
 echo ===========================
@@ -39,11 +39,24 @@ if "%choice%"=="4" (
     goto menu
 )
 if "%choice%"=="5" (
+    echo 🔄 正在拉取远程更新...
+    git pull --no-edit
+    
+    if %errorlevel% neq 0 (
+        echo.
+        echo ❌ 拉取失败！请手动解决冲突
+        echo 💡 执行: git status 查看冲突文件
+        pause
+        goto menu
+    )
+    
     git add .
     git commit -m "Auto update: %date%"
     git push origin main
-    echo ✅ 部署中...
-    echo 👉 查看: https://github.com/sunycoder/blogs/actions
+    
+    echo.
+    echo ✅ 部署成功！
+    echo 👉 查看状态: https://github.com/sunycoder/blogs/actions
     pause
     goto menu
 )
