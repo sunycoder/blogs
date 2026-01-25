@@ -16,6 +16,8 @@ You can add dynamic cards that link to GitHub repositories, on page load, the re
 
 Create a GitHub repository card with the code `::github{repo="<owner>/<repo>"}`.
 
+![R-C](./R-C.jpg)
+
 ```markdown
 ::github{repo="saicaca/fuwari"}
 ```
